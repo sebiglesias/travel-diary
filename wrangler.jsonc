@@ -1,0 +1,31 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "travel-diary-api",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-01-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "travel-diary-db",
+      "database_id": "c0050585-0b69-4087-a860-6a287ccbd2d6",
+      "migrations_dir": "migrations"
+    }
+  ],
+  // Enable R2 in Cloudflare Dashboard, then run:
+  //   npx wrangler r2 bucket create travel-diary-photos
+  // and uncomment the block below (the Worker automatically switches from D1 fallback to R2):
+  // "r2_buckets": [
+  //   {
+  //     "binding": "PHOTOS_BUCKET",
+  //     "bucket_name": "travel-diary-photos"
+  //   }
+  // ],
+  "vars": {
+    "APP_NAME": "Travel Diary",
+    "FRONTEND_URL": "https://sebiglesias.com.ar/travel-diary/",
+    "ALLOWED_ORIGINS": "https://sebiglesias.com.ar,https://www.sebiglesias.com.ar,http://localhost:5173,http://127.0.0.1:5173",
+    "ALLOW_REGISTRATION": "true",
+    "MAX_PHOTO_BYTES": "950000"
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "name": "Travel Diary",
+  "short_name": "Travel Diary",
+  "description": "Diario de viaje interactivo con mapa vectorial, crónicas día a día y fotos WebP offline-first.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0f131b",
+  "theme_color": "#dc2626",
+  "lang": "es",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-maskable.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "maskable"
+    }
+  ]
+}
