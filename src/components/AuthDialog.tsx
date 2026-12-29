@@ -6,11 +6,17 @@ import { useDialogLightDismissFallback } from '../lib/a11y';
 
 interface AuthDialogProps {
   open: boolean;
+  registrationEnabled?: boolean;
   onClose: () => void;
   onAuthenticated: (user: User) => Promise<void>;
 }
 
-export function AuthDialog({ open, onClose, onAuthenticated }: AuthDialogProps) {
+export function AuthDialog({
+  open,
+  registrationEnabled = false,
+  onClose,
+  onAuthenticated,
+}: AuthDialogProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const titleId = useId();
   const [mode, setMode] = useState<'login' | 'register'>('login');
@@ -68,34 +74,36 @@ export function AuthDialog({ open, onClose, onAuthenticated }: AuthDialogProps) 
       </div>
 
       <form className="dialog-body" onSubmit={handleSubmit}>
-        <div className="segmented" role="tablist" aria-label="Modo de acceso">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'login'}
-            className={mode === 'login' ? 'active' : ''}
-            onClick={() => {
-              setMode('login');
-              setError(null);
-            }}
-          >
-            <LogIn size={13} style={{ verticalAlign: '-2px', marginRight: 5 }} />
-            Entrar
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'register'}
-            className={mode === 'register' ? 'active' : ''}
-            onClick={() => {
-              setMode('register');
-              setError(null);
-            }}
-          >
-            <UserPlus size={13} style={{ verticalAlign: '-2px', marginRight: 5 }} />
-            Crear cuenta
-          </button>
-        </div>
+        {registrationEnabled && (
+          <div className="segmented" role="tablist" aria-label="Modo de acceso">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'login'}
+              className={mode === 'login' ? 'active' : ''}
+              onClick={() => {
+                setMode('login');
+                setError(null);
+              }}
+            >
+              <LogIn size={13} style={{ verticalAlign: '-2px', marginRight: 5 }} />
+              Entrar
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'register'}
+              className={mode === 'register' ? 'active' : ''}
+              onClick={() => {
+                setMode('register');
+                setError(null);
+              }}
+            >
+              <UserPlus size={13} style={{ verticalAlign: '-2px', marginRight: 5 }} />
+              Crear cuenta
+            </button>
+          </div>
+        )}
 
         {error && (
           <div className="alert-banner alert-error" role="alert">

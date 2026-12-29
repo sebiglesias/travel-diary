@@ -106,6 +106,7 @@ export interface HealthInfo {
   app: string;
   storage: 'r2' | 'd1';
   r2_enabled: boolean;
+  registration_enabled?: boolean;
 }
 
 export type MapStyleId = 'auto' | 'liberty' | 'dark' | 'positron' | 'bright';

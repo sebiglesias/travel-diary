@@ -39,12 +39,33 @@ async function req(path, opts = {}, token) {
 }
 
 async function main() {
-  // 1. Health
+  // 1. Health & anti-abuse guards
   const health = await req('/api/health');
   if (health.status !== 200 || !health.json?.ok) {
     throw new Error(`Health failed: ${health.status} ${health.text}`);
   }
-  console.log(`✓ Health OK (storage=${health.json.storage})`);
+  console.log(`✓ Health OK (storage=${health.json.storage}, r2=${health.json.r2_enabled}, reg=${health.json.registration_enabled})`);
+  if (process.env.EXPECT_R2 === 'true' && health.json.storage !== 'r2') {
+    throw new Error(`Expected storage=r2, got ${health.json.storage}`);
+  }
+
+  // Verify public registration is closed (403)
+  const strangerReg = await req('/api/auth/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'attacker@evil.example', password: 'password123', display_name: 'Bot' }),
+  });
+  if (strangerReg.status !== 403) {
+    throw new Error(`Expected 403 on closed registration, got ${strangerReg.status}`);
+  }
+  console.log('✓ Public registration blocked (403)');
+
+  // Verify malformed /media probe is rejected immediately (404)
+  const bogusMedia = await req('/media/random-scanner-probe.jpg');
+  if (bogusMedia.status !== 404) {
+    throw new Error(`Expected 404 on malformed media key, got ${bogusMedia.status}`);
+  }
+  console.log('✓ Malformed media probe rejected (404)');
 
   // 2. Login
   const login = await req('/api/auth/login', {

@@ -17,11 +17,13 @@ import {
 } from './storage';
 import {
   clampNumber,
+  detectImageMime,
   isValidEmail,
   normalizeCategory,
   normalizeTransport,
   randomId,
   slugify,
+  VALID_STORAGE_KEY_RE,
 } from './validation';
 
 const app = new Hono<{ Bindings: Env }>();
@@ -75,6 +77,45 @@ function escapeHtml(s: string): string {
     .replace(/'/g, '&#39;');
 }
 
+async function checkRateLimit(
+  db: D1Database,
+  key: string,
+  maxRequests: number,
+  windowSeconds: number
+): Promise<boolean> {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const row = await db
+    .prepare('SELECT count, window_start FROM rate_limits WHERE key = ? LIMIT 1')
+    .bind(key)
+    .first<{ count: number; window_start: number }>();
+
+  if (!row || nowSec - row.window_start >= windowSeconds) {
+    await db
+      .prepare('INSERT OR REPLACE INTO rate_limits (key, count, window_start) VALUES (?, 1, ?)')
+      .bind(key, nowSec)
+      .run();
+    return true;
+  }
+
+  if (row.count >= maxRequests) {
+    return false;
+  }
+
+  await db
+    .prepare('UPDATE rate_limits SET count = count + 1 WHERE key = ?')
+    .bind(key)
+    .run();
+  return true;
+}
+
+function getClientIp(req: Request): string {
+  return (
+    req.headers.get('CF-Connecting-IP') ||
+    req.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() ||
+    'unknown'
+  );
+}
+
 // Health & capabilities
 app.get('/api/health', (c) => {
   return c.json({
@@ -82,6 +123,7 @@ app.get('/api/health', (c) => {
     app: c.env.APP_NAME || 'Travel Diary',
     storage: activeStorageBackend(c.env),
     r2_enabled: Boolean(c.env.PHOTOS_BUCKET),
+    registration_enabled: c.env.ALLOW_REGISTRATION === 'true',
   });
 });
 
@@ -93,10 +135,21 @@ app.get('/api/auth/me', async (c) => {
 });
 
 app.post('/api/auth/register', async (c) => {
-  if (c.env.ALLOW_REGISTRATION === 'false') {
-    return c.json({ error: 'El registro público está deshabilitado.' }, 403);
-  }
   const body = await c.req.json().catch(() => null);
+  const inviteCode = String(body?.invite_code || '');
+  const registrationOpen = c.env.ALLOW_REGISTRATION === 'true';
+  const validInvite = Boolean(c.env.INVITE_CODE && inviteCode === c.env.INVITE_CODE);
+
+  if (!registrationOpen && !validInvite) {
+    return c.json({ error: 'El registro público está cerrado.' }, 403);
+  }
+
+  const ip = getClientIp(c.req.raw);
+  const allowed = await checkRateLimit(c.env.DB, `reg:${ip}`, 5, 3600);
+  if (!allowed) {
+    return c.json({ error: 'Demasiados intentos. Probá más tarde.' }, 429);
+  }
+
   const email = String(body?.email || '').trim().toLowerCase();
   const password = String(body?.password || '');
   const displayName = String(body?.display_name || '').trim() || email.split('@')[0];
@@ -139,6 +192,12 @@ app.post('/api/auth/register', async (c) => {
 });
 
 app.post('/api/auth/login', async (c) => {
+  const ip = getClientIp(c.req.raw);
+  const allowed = await checkRateLimit(c.env.DB, `login:${ip}`, 12, 900);
+  if (!allowed) {
+    return c.json({ error: 'Demasiados intentos de inicio de sesión. Esperá 15 minutos.' }, 429);
+  }
+
   const body = await c.req.json().catch(() => null);
   const email = String(body?.email || '').trim().toLowerCase();
   const password = String(body?.password || '');
@@ -763,9 +822,7 @@ app.post('/api/days/:dayId/photos', async (c) => {
   }
   const file = rawFile as Blob;
 
-  const allowedTypes = new Set(['image/webp', 'image/jpeg', 'image/png', 'image/avif']);
-  const mimeType = allowedTypes.has(file.type) ? file.type : 'image/webp';
-  const maxBytes = Number(c.env.MAX_PHOTO_BYTES || 950_000);
+  const maxBytes = Number(c.env.MAX_PHOTO_BYTES || 600_000);
   if (file.size === 0 || file.size > maxBytes) {
     return c.json(
       { error: `La foto comprimida debe pesar menos de ${Math.round(maxBytes / 1024)} KB.` },
@@ -774,8 +831,57 @@ app.post('/api/days/:dayId/photos', async (c) => {
   }
 
   const bytes = await file.arrayBuffer();
+  const detectedMime = detectImageMime(bytes);
+  if (!detectedMime) {
+    return c.json({ error: 'El archivo no es una imagen válida (WebP, JPEG, PNG o AVIF).' }, 400);
+  }
+
+  // Hard anti-abuse R2 caps: daily Class A writes, per-user photo count, and global storage ceiling (5 GB = 50% of R2 free tier)
+  const maxUploadsPerDay = Number(c.env.MAX_UPLOADS_PER_DAY || 150);
+  const maxPhotosPerUser = Number(c.env.MAX_PHOTOS_PER_USER || 2000);
+  const maxTotalBytes = Number(c.env.MAX_TOTAL_STORAGE_BYTES || 5_000_000_000);
+
+  const [usageStats, userStats] = await Promise.all([
+    c.env.DB.prepare(
+      `SELECT
+         COALESCE(SUM(byte_size), 0) AS total_bytes,
+         SUM(CASE WHEN created_at >= strftime('%Y-%m-%dT00:00:00Z', 'now') THEN 1 ELSE 0 END) AS today_uploads
+       FROM photos`
+    ).first<{ total_bytes: number; today_uploads: number | null }>(),
+    c.env.DB.prepare('SELECT COUNT(*) AS count FROM photos WHERE user_id = ?')
+      .bind(user.id)
+      .first<{ count: number }>(),
+  ]);
+
+  if ((usageStats?.today_uploads ?? 0) >= maxUploadsPerDay) {
+    return c.json(
+      { error: `Límite diario de seguridad alcanzado (${maxUploadsPerDay} fotos/día).` },
+      429
+    );
+  }
+  if ((userStats?.count ?? 0) >= maxPhotosPerUser) {
+    return c.json(
+      { error: `Límite de seguridad por cuenta alcanzado (${maxPhotosPerUser} fotos).` },
+      429
+    );
+  }
+  if ((usageStats?.total_bytes ?? 0) + bytes.byteLength > maxTotalBytes) {
+    return c.json(
+      { error: 'Límite global de almacenamiento gratuito alcanzado (5 GB).' },
+      507
+    );
+  }
+
+  const mimeType = detectedMime;
   const photoId = randomId('pht');
-  const ext = mimeType === 'image/jpeg' ? 'jpg' : mimeType === 'image/png' ? 'png' : 'webp';
+  const ext =
+    mimeType === 'image/jpeg'
+      ? 'jpg'
+      : mimeType === 'image/png'
+        ? 'png'
+        : mimeType === 'image/avif'
+          ? 'avif'
+          : 'webp';
   const storageKey = `trips/${day.trip_id}/${day.id}/${photoId}.${ext}`;
 
   const backend = await putPhotoBinary(c.env, storageKey, bytes, mimeType);
@@ -880,6 +986,10 @@ app.delete('/api/photos/:id', async (c) => {
 
   await deletePhotoBinary(c.env, existing.storage_key, existing.storage_backend);
   await c.env.DB.prepare('DELETE FROM photos WHERE id = ?').bind(id).run();
+  const cacheKey = new Request(new URL(c.req.url).origin + `/media/${existing.storage_key}`, {
+    method: 'GET',
+  });
+  c.executionCtx.waitUntil(caches.default.delete(cacheKey));
   return c.json({ ok: true });
 });
 
@@ -887,7 +997,16 @@ app.delete('/api/photos/:id', async (c) => {
 
 app.get('/media/*', async (c) => {
   const key = c.req.path.replace(/^\/media\//, '');
-  if (!key || key.includes('..')) return c.notFound();
+  // Reject any malformed path BEFORE touching D1 or R2 (blocks random scanner amplification)
+  if (!VALID_STORAGE_KEY_RE.test(key)) return c.notFound();
+
+  // Check Cloudflare Edge Cache first for public immutable images (0 R2 Class B ops on cache hit!)
+  const cache = caches.default;
+  const cacheKey = new Request(new URL(c.req.url).origin + `/media/${key}`, { method: 'GET' });
+  const cached = await cache.match(cacheKey);
+  if (cached) {
+    return cached;
+  }
 
   const meta = await c.env.DB.prepare(
     `SELECT p.storage_key, p.storage_backend, t.is_public, t.user_id
@@ -909,15 +1028,22 @@ app.get('/media/*', async (c) => {
   const media = await getPhotoBinary(c.env, meta.storage_key, meta.storage_backend);
   if (!media) return c.notFound();
 
-  return new Response(media.body, {
+  const res = new Response(media.body, {
     headers: {
       'Content-Type': media.mimeType,
       'Cache-Control': meta.is_public
         ? 'public, max-age=31536000, immutable'
-        : 'private, max-age=3600',
+        : 'private, no-store',
       'X-Storage-Backend': meta.storage_backend,
+      'Access-Control-Allow-Origin': '*',
     },
   });
+
+  if (meta.is_public) {
+    c.executionCtx.waitUntil(cache.put(cacheKey, res.clone()));
+  }
+
+  return res;
 });
 
 // ======================== ADMIN R2 MIGRATION ========================

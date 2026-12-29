@@ -519,6 +519,7 @@ export function App() {
 
       <AuthDialog
         open={authOpen}
+        registrationEnabled={Boolean(health?.registration_enabled)}
         onClose={() => setAuthOpen(false)}
         onAuthenticated={async (authedUser) => {
           setUser(authedUser);
